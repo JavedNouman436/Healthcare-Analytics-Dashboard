@@ -1,4 +1,4 @@
-﻿"""Healthcare Analytics Dashboard - Streamlit application."""
+"""Healthcare Analytics Dashboard - Streamlit application."""
 
 import matplotlib.pyplot as plt
 import streamlit as st
@@ -10,7 +10,7 @@ from filters import apply_filters, find_csv, load
 st.set_page_config(
     page_title="Healthcare Analytics Dashboard",
     page_icon="🏥",
-    layout="wide"
+    layout="wide",
 )
 
 st.title("Healthcare Analytics Dashboard")
@@ -65,43 +65,46 @@ k[3].metric("Lowest value", f"{df['DataValue'].min():,.1f}")
 k[4].metric("Average value", f"{df['DataValue'].mean():,.1f}")
 
 
-# CHART SECTIONS
+# DISPLAY ONE CHART SECTION AT A TIME
 
-for section_name, chart_functions in SECTIONS.items():
+st.header("Data Visualizations")
 
-    st.header(section_name)
-    columns = st.columns(2)
+section_name = st.selectbox(
+    "Choose visualization section",
+    list(SECTIONS.keys()),
+)
 
-    for index, chart_function in enumerate(chart_functions):
+chart_functions = SECTIONS[section_name]
+columns = st.columns(2)
 
-        with columns[index % 2]:
-            fig = None
+for index, chart_function in enumerate(chart_functions):
+    with columns[index % 2]:
+        fig = None
 
-            try:
-                fig = chart_function(df)
-                fig.tight_layout()
+        try:
+            fig = chart_function(df)
+            fig.tight_layout()
 
-                st.pyplot(
-                    fig,
-                    width="stretch",
-                    clear_figure=True
-                )
+            st.pyplot(
+                fig,
+                width="stretch",
+                clear_figure=True,
+            )
 
-            except Exception as error:
-                st.warning(
-                    f"Could not display "
-                    f"{chart_function.__name__}: {error}"
-                )
+        except Exception as error:
+            st.warning(
+                f"Could not display "
+                f"{chart_function.__name__}: {error}"
+            )
 
-            finally:
-                if fig is not None:
-                    plt.close(fig)
+        finally:
+            if fig is not None:
+                plt.close(fig)
 
 
 # DATA CLEANING REPORT
 
 with st.expander("Data Cleaning Report"):
-
     st.subheader("Dataset cleaning summary")
 
     report_rows = [
@@ -112,14 +115,13 @@ with st.expander("Data Cleaning Report"):
     st.dataframe(
         report_rows,
         hide_index=True,
-        width="stretch"
+        width="stretch",
     )
 
 
 # FILTERED DATA PREVIEW
 
 with st.expander("Filtered Data Preview"):
-
     st.write(
         f"Showing up to 100 rows from {len(df):,} filtered records."
     )
@@ -127,7 +129,7 @@ with st.expander("Filtered Data Preview"):
     st.dataframe(
         df.head(100),
         width="stretch",
-        height=400
+        height=400,
     )
 
 

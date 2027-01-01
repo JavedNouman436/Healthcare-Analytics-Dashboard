@@ -1,6 +1,4 @@
-﻿
-
-"""Healthcare EDA Dashboard: efficient data loading, cleaning and filters."""
+"""Memory-efficient healthcare data loading and interactive filters."""
 
 from pathlib import Path
 import zipfile
@@ -12,6 +10,26 @@ import streamlit as st
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
+
+TEXT_COLUMNS = [
+    "Topic",
+    "Question",
+    "DataValueType",
+    "StratificationCategory1",
+    "Stratification1",
+    "LocationDesc",
+]
+
+NUMERIC_COLUMNS = [
+    "DataValue",
+    "DataValueAlt",
+    "LowConfidenceLimit",
+    "HighConfidenceLimit",
+    "YearStart",
+    "YearEnd",
+]
+
+LOAD_COLUMNS = set(TEXT_COLUMNS + NUMERIC_COLUMNS)
 
 
 def find_csv():
@@ -44,12 +62,12 @@ def find_csv():
 
 @st.cache_data(max_entries=1, show_spinner="Loading healthcare dataset...")
 def load(path, modified_time=None):
-    """Load and clean the healthcare dataset."""
+    """Load only dashboard columns and clean them."""
 
     path = Path(path)
 
     if not path.exists():
-        raise FileNotFoundError(f"Dataset file does not exist: {path}")
+        raise FileNotFoundError(f"Dataset not found: {path}")
 
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path, "r") as archive:
@@ -60,74 +78,73 @@ def load(path, modified_time=None):
             ]
 
             if not csv_files:
-                raise ValueError("ZIP archive does not contain a CSV file.")
+                raise ValueError("ZIP archive contains no CSV file.")
 
             selected_file = next(
                 (
                     name for name in csv_files
                     if Path(name).name.lower() == "healthcare_cleaned.csv"
                 ),
-                csv_files[0]
+                csv_files[0],
             )
 
             with archive.open(selected_file) as file:
-                df = pd.read_csv(file, low_memory=True)
-
+                df = pd.read_csv(
+                    file,
+                    usecols=lambda column: column in LOAD_COLUMNS,
+                    low_memory=False,
+                )
     else:
-        df = pd.read_csv(path, low_memory=True)
+        df = pd.read_csv(
+            path,
+            usecols=lambda column: column in LOAD_COLUMNS,
+            low_memory=False,
+        )
 
-    report = {}
+    report = {
+        "Rows before cleaning": len(df),
+        "Columns loaded for dashboard": len(df.columns),
+    }
 
-    report["Rows before cleaning"] = len(df)
-    report["Columns before cleaning"] = df.shape[1]
+    if "DataValue" not in df.columns:
+        raise ValueError("Dataset is missing the DataValue column.")
 
-    old_rows = len(df)
-    df = df.drop_duplicates()
-    report["Duplicates removed"] = old_rows - len(df)
-
-    old_columns = df.shape[1]
-    df = df.dropna(axis=1, how="all")
-    report["Empty columns removed"] = old_columns - len(df.columns)
-
-    text_columns = df.select_dtypes(
-        include=["object", "string"]
-    ).columns
-
-    for column in text_columns:
-        df[column] = df[column].str.strip()
-
-    numeric_columns = [
-        "DataValue",
-        "DataValueAlt",
-        "LowConfidenceLimit",
-        "HighConfidenceLimit",
-        "YearStart",
-        "YearEnd",
-    ]
-
-    for column in numeric_columns:
+    # Clean numeric columns, including numbers containing commas.
+    for column in NUMERIC_COLUMNS:
         if column in df.columns:
-            df[column] = pd.to_numeric(
-                df[column].astype("string").str.replace(
-                    ",", "", regex=False
-                ),
-                errors="coerce"
+            cleaned = (
+                df[column]
+                .astype("string")
+                .str.replace(",", "", regex=False)
+                .str.strip()
             )
 
-    if "DataValue" in df.columns:
-        old_rows = len(df)
-        df = df.dropna(subset=["DataValue"])
-        report["Rows without DataValue removed"] = old_rows - len(df)
+            df[column] = pd.to_numeric(
+                cleaned,
+                errors="coerce",
+            )
 
-    category_columns = [
-        "DataValueType",
-        "StratificationCategory1",
-        "Stratification1",
-    ]
-
-    for column in category_columns:
+    # Clean text and use category dtype to reduce memory.
+    for column in TEXT_COLUMNS:
         if column in df.columns:
-            df[column] = df[column].fillna("Unknown")
+            cleaned = df[column].astype("string").str.strip()
+
+            if column in [
+                "DataValueType",
+                "StratificationCategory1",
+                "Stratification1",
+            ]:
+                cleaned = cleaned.fillna("Unknown")
+
+            df[column] = cleaned.astype("category")
+
+    old_rows = len(df)
+    df.drop_duplicates(inplace=True)
+    report["Duplicates removed"] = old_rows - len(df)
+
+    old_rows = len(df)
+    df.dropna(subset=["DataValue"], inplace=True)
+    report["Rows without DataValue removed"] = old_rows - len(df)
 
     report["Rows after cleaning"] = len(df)
     report["Columns after cleaning"] = len(df.columns)
@@ -135,10 +152,8 @@ def load(path, modified_time=None):
     return df, report
 
 
-
-
 def apply_filters(df):
-    """Apply cascading sidebar filters without incompatible selections."""
+    """Apply cascading filters using a single Boolean mask."""
 
     reset_number = st.session_state.setdefault("reset", 0)
 
@@ -147,19 +162,24 @@ def apply_filters(df):
 
     st.sidebar.button(
         "Reset all filters",
-        on_click=reset_filters
+        on_click=reset_filters,
     )
 
     mask = np.ones(len(df), dtype=bool)
 
-    def current_data():
-        return df.loc[mask]
+    def current_data(column):
+        return df.loc[mask, column]
 
     def apply_selection(column, selected):
         nonlocal mask
-        mask &= df[column].eq(selected).fillna(False).to_numpy()
+        mask &= (
+            df[column]
+            .eq(selected)
+            .fillna(False)
+            .to_numpy(dtype=bool)
+        )
 
-    # INDICATOR FILTERS: cascading dropdowns
+    # INDICATOR FILTERS
     st.sidebar.header("Indicator")
 
     indicator_filters = [
@@ -172,14 +192,14 @@ def apply_filters(df):
         if column not in df.columns:
             continue
 
-        available = current_data()[column].dropna().unique().tolist()
+        available = current_data(column).dropna().unique().tolist()
         choices = sorted(available, key=str)
 
         if choices:
             selected = st.sidebar.selectbox(
                 label,
                 choices,
-                key=f"{column}_{reset_number}"
+                key=f"{column}_{reset_number}",
             )
             apply_selection(column, selected)
 
@@ -187,10 +207,7 @@ def apply_filters(df):
     st.sidebar.header("Filters")
 
     if "YearStart" in df.columns:
-        years = pd.to_numeric(
-            current_data()["YearStart"],
-            errors="coerce"
-        ).dropna()
+        years = current_data("YearStart").dropna()
 
         if not years.empty:
             low_year = int(years.min())
@@ -202,54 +219,58 @@ def apply_filters(df):
                     low_year,
                     high_year,
                     (low_year, high_year),
-                    key=f"year_{reset_number}"
+                    key=f"year_{reset_number}",
                 )
 
-                mask &= pd.to_numeric(
-                    df["YearStart"],
-                    errors="coerce"
-                ).between(*year_range).fillna(False).to_numpy()
+                mask &= (
+                    df["YearStart"]
+                    .between(*year_range)
+                    .fillna(False)
+                    .to_numpy(dtype=bool)
+                )
 
     if "StratificationCategory1" in df.columns:
         categories = sorted(
-            current_data()["StratificationCategory1"]
-            .dropna().unique().tolist(),
-            key=str
+            current_data("StratificationCategory1")
+            .dropna()
+            .unique()
+            .tolist(),
+            key=str,
         )
 
         selected_categories = st.sidebar.multiselect(
             "Category (empty = all)",
             categories,
-            key=f"category_{reset_number}"
+            key=f"category_{reset_number}",
         )
 
         if selected_categories:
             mask &= df["StratificationCategory1"].isin(
                 selected_categories
-            ).to_numpy()
+            ).to_numpy(dtype=bool)
 
     if "LocationDesc" in df.columns:
         states = sorted(
-            current_data()["LocationDesc"].dropna().unique().tolist(),
-            key=str
+            current_data("LocationDesc")
+            .dropna()
+            .unique()
+            .tolist(),
+            key=str,
         )
 
         selected_states = st.sidebar.multiselect(
             "States (empty = all)",
             states,
-            key=f"states_{reset_number}"
+            key=f"states_{reset_number}",
         )
 
         if selected_states:
             mask &= df["LocationDesc"].isin(
                 selected_states
-            ).to_numpy()
+            ).to_numpy(dtype=bool)
 
     if "DataValue" in df.columns:
-        values = pd.to_numeric(
-            current_data()["DataValue"],
-            errors="coerce"
-        ).dropna()
+        values = current_data("DataValue").dropna()
 
         if not values.empty:
             min_value = float(values.min())
@@ -261,39 +282,41 @@ def apply_filters(df):
                     min_value,
                     max_value,
                     (min_value, max_value),
-                    key=f"value_{reset_number}"
+                    key=f"value_{reset_number}",
                 )
 
-                mask &= pd.to_numeric(
-                    df["DataValue"],
-                    errors="coerce"
-                ).between(*value_range).fillna(False).to_numpy()
+                mask &= (
+                    df["DataValue"]
+                    .between(*value_range)
+                    .fillna(False)
+                    .to_numpy(dtype=bool)
+                )
 
     search_text = st.sidebar.text_input(
         "Search state or group",
-        key=f"search_{reset_number}"
+        key=f"search_{reset_number}",
     )
 
     if search_text:
-        searchable = pd.Series(
-            "",
-            index=df.index,
-            dtype="object"
-        )
+        search_mask = np.zeros(len(df), dtype=bool)
 
         for column in ["LocationDesc", "Stratification1"]:
             if column in df.columns:
-                searchable = (
-                    searchable
-                    + " "
-                    + df[column].fillna("").astype(str)
+                matches = (
+                    df[column]
+                    .astype("string")
+                    .str.contains(
+                        search_text,
+                        case=False,
+                        regex=False,
+                        na=False,
+                    )
+                    .to_numpy(dtype=bool)
                 )
 
-        mask &= searchable.str.contains(
-            search_text,
-            case=False,
-            regex=False
-        ).to_numpy()
+                search_mask |= matches
+
+        mask &= search_mask
 
     filtered_df = df.loc[mask].copy()
 
